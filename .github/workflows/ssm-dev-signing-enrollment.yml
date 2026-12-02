@@ -1,0 +1,78 @@
+name: SSM DEV signing custody enrollment
+on:
+  workflow_dispatch:
+    inputs:
+      challenge_hex:
+        description: 'Independent reviewer public 32-byte challenge (64 lowercase hex characters)'
+        required: true
+        type: string
+      reviewed_commit:
+        description: 'Exact independently reviewed signing-branch commit SHA'
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: ssm-dev-signing-enrollment
+  cancel-in-progress: false
+jobs:
+  prove-possession:
+    if: github.repository == 'mfackrell/socialstreammanager' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ssm-dev-signing' && github.run_attempt == 1
+    environment: ssm-dev-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Public possession proof only
+        shell: bash
+        env:
+          SIGNING_KEY_B64: ${{ secrets.SSM_DEV_ED25519_PKCS8_B64 }}
+          REVIEW_CHALLENGE: ${{ inputs.challenge_hex }}
+          REVIEW_COMMIT: ${{ inputs.reviewed_commit }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
+          const fail = () => { throw new Error('SSM_SIGNING_ENROLLMENT_DENIED'); };
+          const e = process.env;
+          const repo = 'mfackrell/socialstreammanager';
+          const ref = 'refs/heads/ssm-dev-signing';
+          const path = '.github/workflows/ssm-dev-signing-enrollment.yml';
+          if (e.GITHUB_REPOSITORY !== repo || e.GITHUB_REF !== ref ||
+              e.GITHUB_EVENT_NAME !== 'workflow_dispatch' || e.GITHUB_RUN_ATTEMPT !== '1' ||
+              e.GITHUB_WORKFLOW_REF !== `${repo}/${path}@${ref}` ||
+              !/^[0-9a-f]{40}$/.test(e.REVIEW_COMMIT || '') ||
+              e.GITHUB_SHA !== e.REVIEW_COMMIT || e.GITHUB_WORKFLOW_SHA !== e.REVIEW_COMMIT ||
+              !/^[0-9a-f]{64}$/.test(e.REVIEW_CHALLENGE || '') ||
+              !/^[0-9]+$/.test(e.GITHUB_RUN_ID || '')) fail();
+          let raw;
+          let key;
+          try {
+            const b64 = e.SIGNING_KEY_B64 || '';
+            delete e.SIGNING_KEY_B64;
+            if (b64.length < 40 || b64.length > 1024 ||
+                !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(b64)) fail();
+            raw = Buffer.from(b64, 'base64');
+            if (raw.toString('base64') !== b64) fail();
+            key = createPrivateKey({key: raw, format: 'der', type: 'pkcs8'});
+            if (key.asymmetricKeyType !== 'ed25519') fail();
+          } catch { fail(); }
+          finally { if (raw) raw.fill(0); }
+          const publicKey = createPublicKey(key);
+          const spki = publicKey.export({format: 'der', type: 'spki'});
+          const spkiSha256 = createHash('sha256').update(spki).digest('hex');
+          // Fixed public domain, deliberately not a provisioning permit or deployment admission.
+          const fields = {
+            challenge: e.REVIEW_CHALLENGE,
+            commit: e.REVIEW_COMMIT,
+            environment: 'ssm-dev-signing',
+            purpose: 'public-key-possession-only',
+            ref,
+            repository: repo,
+            runId: e.GITHUB_RUN_ID,
+            schema: 'ssm2.dev.signer-enrollment-proof.v1',
+            spkiSha256,
+          };
+          const body = JSON.stringify(Object.fromEntries(Object.keys(fields).sort().map(k => [k, fields[k]])));
+          const message = Buffer.from(body, 'utf8');
+          const signature = sign(null, message, key);
+          if (signature.length !== 64 || !verify(null, message, publicKey, signature)) fail();
+          console.log(JSON.stringify({body, publicKeyPem: publicKey.export({format: 'pem', type: 'spki'}), signatureBase64: signature.toString('base64')}));
+          NODE
