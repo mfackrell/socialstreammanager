@@ -1,1 +1,1 @@
-{"cleanUrls":true,"git":{"deploymentEnabled":{"ssm-dev-cloud-enroll-once":false,"ssm-dev-cloud-qualify-once":false}}}
+{"cleanUrls":true,"git":{"deploymentEnabled":{"ssm-dev-cloud-enroll-once":false,"ssm-dev-cloud-qualify-once":false,"ssm-dev-cloud-enroll-corrected-once":false}}}

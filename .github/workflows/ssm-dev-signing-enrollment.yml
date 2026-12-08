@@ -1,72 +1,106 @@
-# REVIEW ONLY - credential-free qualification; not a signing/enrollment workflow.
-name: SSM DEV native metadata guard qualification
+# REVIEW CANDIDATE ONLY. Install exclusively at the admitted temporary execution ref.
+name: SSM DEV signing custody enrollment
 on:
   workflow_dispatch:
     inputs:
       challenge_hex:
-        description: 'Independent reviewer public qualification nonce (64 lowercase hex characters)'
+        description: 'Independent reviewer public 32-byte challenge (64 lowercase hex characters)'
         required: true
         type: string
       reviewed_commit:
-        description: 'Exact independently released qualification commit SHA'
+        description: 'Exact independently reviewed signing-branch commit SHA'
         required: true
         type: string
 permissions: {}
 concurrency:
-  group: ssm-dev-cloud-qualify-once
+  group: ssm-dev-cloud-enroll-once
   cancel-in-progress: false
 jobs:
-  qualify-metadata-once:
-    if: github.repository == 'mfackrell/socialstreammanager' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ssm-dev-cloud-qualify-once' && github.ref_protected && github.run_attempt == 1 && github.actor_id == '203683423' && github.sha == inputs.reviewed_commit
+  enroll-once:
+    if: github.repository == 'mfackrell/socialstreammanager' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ssm-dev-cloud-enroll-corrected-once' && github.ref_protected && github.run_attempt == 1 && github.actor_id == '203683423' && github.sha == inputs.reviewed_commit
+    environment: ssm-dev-enrollment-corrected-once
     permissions:
       contents: read
       actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Verify seven native metadata reads and fail-closed guards
+      - name: Enroll once into existing protected custody
         shell: bash
         env:
+          SSM_TEMP_PAT: ${{ secrets[format('SSM_DEV_ENROLL_{0}_{1}', github.run_id, github.sha)] }}
           SSM_METADATA_TOKEN: ${{ github.token }}
           REVIEW_COMMIT: ${{ inputs.reviewed_commit }}
-          QUAL_NONCE: ${{ inputs.challenge_hex }}
+          ENROLL_NONCE: ${{ inputs.challenge_hex }}
         run: |
           set +x
           set +v
           set +a
           set -euo pipefail
           umask 077
+          SECONDS=0
           unset GH_TOKEN GITHUB_TOKEN GH_DEBUG DEBUG GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
           unset NODE_OPTIONS NODE_DEBUG NODE_DEBUG_NATIVE NODE_V8_COVERAGE SSLKEYLOGFILE
           unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
           ulimit -c 0 || exit 1
+          [[ ${NODE_TLS_REJECT_UNAUTHORIZED:-1} != 0 ]] || exit 1
+          pat=${SSM_TEMP_PAT:-}
+          unset SSM_TEMP_PAT
           read_token=${SSM_METADATA_TOKEN:-}
           unset SSM_METADATA_TOKEN
-          trap 'unset read_token' EXIT
           repo=mfackrell/socialstreammanager
-          qual_ref=refs/heads/ssm-dev-cloud-qualify-once
-          # The old enrollment ref remains protected and unchanged. Its metadata is a read-only fixture.
-          ref=refs/heads/ssm-dev-cloud-enroll-once
-          execution_pin=36a4e5358024aa3f8200332d037b65de180e4575
+          ref=refs/heads/ssm-dev-cloud-enroll-corrected-once
           proof_ref=ssm-dev-signing
           proof_pin=5946f915571652d92d08a31f98f53566ddd2fa35
           proof_env=ssm-dev-signing
-          tmp_env=ssm-dev-enrollment-once
+          tmp_env=ssm-dev-enrollment-corrected-once
           workflow=.github/workflows/ssm-dev-signing-enrollment.yml
+          target_name=SSM_DEV_ED25519_PKCS8_B64
+          tmp_path="repos/$repo/environments/$tmp_env"
+          target_path="repos/$repo/environments/$proof_env"
+          cleanup_ready=false
+          config_dir=
           stop() { printf 'STOP %s\n' "$1"; exit 1; }
+          api() { GH_TOKEN="$pat" timeout 8s gh api --hostname github.com "$@" 2>/dev/null; }
+          finish() {
+            local status=$?
+            trap - EXIT HUP INT TERM
+            if [[ $cleanup_ready == true ]]; then
+              if api --method DELETE "$tmp_path/secrets/$temp_name" >/dev/null &&
+                [[ $(api "$tmp_path/secrets" --jq '.total_count') == 0 ]]; then
+                printf '%s\n' 'TEMPORARY ENVIRONMENT SECRET REMOVAL CONFIRMED'
+              else
+                printf '%s\n' 'STOP TEMP_SECRET_CLEANUP_UNCERTAIN; OWNER MUST REMOVE EXACT SECRET AND REVOKE PAT IN GITHUB'
+                status=1
+              fi
+            else
+              printf '%s\n' 'TEMP SECRET CLEANUP NOT CONFIRMED; OWNER MUST RECONCILE AND REVOKE PAT IN GITHUB'
+            fi
+            unset pat read_token
+            if [[ -n $config_dir ]]; then rm -rf -- "$config_dir"; fi
+            printf '%s\n' 'OWNER MUST REVOKE TEMPORARY PAT IMMEDIATELY; NO AUTOMATIC RETRY'
+            exit "$status"
+          }
+          trap finish EXIT
+          trap 'exit 130' HUP INT TERM
           [[ ${GITHUB_REPOSITORY:-} == "$repo" && ${GITHUB_REPOSITORY_ID:-} == 1126020565 &&
-            ${GITHUB_REF:-} == "$qual_ref" && ${GITHUB_REF_PROTECTED:-} == true &&
+            ${GITHUB_REF:-} == "$ref" && ${GITHUB_REF_PROTECTED:-} == true &&
             ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${GITHUB_RUN_ATTEMPT:-} == 1 &&
             ${GITHUB_ACTOR:-} == mfackrell && ${GITHUB_TRIGGERING_ACTOR:-} == mfackrell &&
             ${GITHUB_ACTOR_ID:-} == 203683423 && ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ &&
             ${REVIEW_COMMIT:-} =~ ^[0-9a-f]{40}$ && ${GITHUB_SHA:-} == "$REVIEW_COMMIT" &&
             ${GITHUB_WORKFLOW_SHA:-} == "$REVIEW_COMMIT" &&
-            ${GITHUB_WORKFLOW_REF:-} == "$repo/$workflow@$qual_ref" &&
-            ${QUAL_NONCE:-} =~ ^[0-9a-f]{64}$ &&
-            $QUAL_NONCE != f4a9de1510448374afcb638e850b875de6f3c1670274c082242c35fb702f6317 &&
-            $QUAL_NONCE != cfa27c12de84f556c6d545d971055f9315297ce973e9880b37cca6c2b490e871 ]] || stop RUN_BINDING
-          [[ -n $read_token && ${#read_token} -le 512 && ! $read_token =~ [[:space:][:cntrl:]] ]] || stop METADATA_TOKEN_MISSING_OR_INVALID
-          for tool in jq curl; do command -v "$tool" >/dev/null || stop TOOL_UNAVAILABLE; done
+            ${GITHUB_WORKFLOW_REF:-} == "$repo/$workflow@$ref" &&
+            ${ENROLL_NONCE:-} =~ ^[0-9a-f]{64}$ &&
+            $ENROLL_NONCE != f4a9de1510448374afcb638e850b875de6f3c1670274c082242c35fb702f6317 &&
+            $ENROLL_NONCE != cfa27c12de84f556c6d545d971055f9315297ce973e9880b37cca6c2b490e871 &&
+            $ENROLL_NONCE != 3a6421af7bf731233f6739ef1e7d6f4f41a24ba771633fca0270341338961ac7 ]] || stop RUN_BINDING
+          [[ $pat == github_pat_* && ${#pat} -le 512 ]] || stop TEMP_PAT_MISSING_OR_INVALID
+          [[ -n $read_token && $read_token != "$pat" && ${#read_token} -le 512 && ! $read_token =~ [[:space:][:cntrl:]] ]] || stop METADATA_TOKEN_MISSING_OR_INVALID
+          temp_name="SSM_DEV_ENROLL_${GITHUB_RUN_ID}_${GITHUB_SHA^^}"
+          config_dir=$(mktemp -d) || stop GH_CONFIG
+          export GH_CONFIG_DIR="$config_dir" GH_HOST=github.com GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_NO_EXTENSION_UPDATE_NOTIFIER=1
+          for tool in gh node jq curl timeout; do command -v "$tool" >/dev/null || stop TOOL_UNAVAILABLE; done
           # GitHub job-scoped read token only; never use the enrollment PAT for metadata.
           # Fixed GET destinations, no redirects or retries, no credentials in curl argv.
           metadata() {
@@ -109,72 +143,30 @@ jobs:
           repo_meta=$(metadata '') || stop REPOSITORY_READ
           jq -e '.id==1126020565' >/dev/null 2>&1 <<< "$repo_meta" || stop REPOSITORY_MISMATCH
           unset repo_meta
-          printf '%s\n' 'PASS NATIVE_READ 1 REPOSITORY'
-          branch_guard "${ref#refs/heads/}" "$execution_pin" EXECUTION_REF
-          printf '%s\n' 'PASS NATIVE_READ 2 EXECUTION_REF'
+          branch_guard "${ref#refs/heads/}" "$REVIEW_COMMIT" EXECUTION_REF
           branch_guard "$proof_ref" "$proof_pin" PROOF_REF
-          printf '%s\n' 'PASS NATIVE_READ 3 PROOF_REF'
           tmp_meta=$(metadata "/environments/$tmp_env") || stop TEMP_ENV_READ
-          tmp_id=$(jq -er --arg name "$tmp_env" 'select(.name==$name and (.id|type)=="number" and .id!=29199871765) | .id' <<< "$tmp_meta") || stop TEMP_ENV_MISMATCH
-          [[ $tmp_id == 29860833084 ]] || stop TEMP_ENV_ID_MISMATCH
+          tmp_id=$(jq -er --arg name "$tmp_env" 'select(.name==$name and (.id|type)=="number" and .id!=29199871765 and .id!=29860833084) | .id' <<< "$tmp_meta") || stop TEMP_ENV_MISMATCH
+          # Verify the exact run-bound secret exists in the TEMP environment before enabling cleanup.
+          tmp_secrets=$(api "$tmp_path/secrets") || stop TEMP_SECRET_READ
+          [[ $(jq -r --arg name "$temp_name" '[.secrets[] | select(.name==$name)] | length' <<< "$tmp_secrets") == 1 ]] || stop RUN_SECRET_NOT_PRESENT
+          cleanup_ready=true
+          [[ $(jq -er --arg name "$temp_name" '.total_count==1 and (.secrets|length)==1 and .secrets[0].name==$name and .secrets[0].created_at==.secrets[0].updated_at and ((now-(.secrets[0].created_at|fromdateiso8601)) as $age | $age>=0 and $age<=480)' <<< "$tmp_secrets") == true ]] || stop SECRET_NOT_FRESH_OR_EXCLUSIVE
+          unset tmp_secrets
+          # Browser readback must additionally establish admin bypass off and sole writer before approval.
           [[ $(jq -er '.deployment_branch_policy.custom_branch_policies==true and .deployment_branch_policy.protected_branches==false and ([.protection_rules[]|select(.type=="required_reviewers")]|length)==1 and ([.protection_rules[]|select(.type=="required_reviewers")][0] | .prevent_self_review==false and (.reviewers|length)==1 and .reviewers[0].type=="User" and .reviewers[0].reviewer.id==203683423)' <<< "$tmp_meta") == true ]] || stop TEMP_ENV_REVIEW_POLICY
-          printf '%s\n' 'PASS NATIVE_READ 4 TEMP_ENV'
           [[ $(metadata "/environments/$tmp_env/deployment-branch-policies" | jq -er --arg branch "${ref#refs/heads/}" '.total_count==1 and (.branch_policies|length)==1 and .branch_policies[0].name==$branch and .branch_policies[0].type=="branch"') == true ]] || stop TEMP_BRANCH_POLICY
-          printf '%s\n' 'PASS NATIVE_READ 5 TEMP_BRANCH_POLICY'
           final_meta=$(metadata "/environments/$proof_env") || stop FINAL_ENV_READ
           [[ $(jq -er --arg name "$proof_env" '.name==$name and .id==29199871765 and .deployment_branch_policy.custom_branch_policies==true and .deployment_branch_policy.protected_branches==false and ([.protection_rules[]|select(.type=="required_reviewers")]|length)==1 and ([.protection_rules[]|select(.type=="required_reviewers")][0] | .prevent_self_review==false and (.reviewers|length)==1 and .reviewers[0].type=="User" and .reviewers[0].reviewer.id==203683423)' <<< "$final_meta") == true ]] || stop FINAL_ENV_MISMATCH
-          printf '%s\n' 'PASS NATIVE_READ 6 FINAL_ENV'
           [[ $(metadata "/environments/$proof_env/deployment-branch-policies" | jq -er --arg branch "$proof_ref" '.total_count==1 and (.branch_policies|length)==1 and .branch_policies[0].name==$branch and .branch_policies[0].type=="branch"') == true ]] || stop FINAL_BRANCH_POLICY
-          printf '%s\n' 'PASS NATIVE_READ 7 FINAL_BRANCH_POLICY'
-          unset read_token tmp_meta final_meta tmp_id
-          # All negative fixtures execute the retained guard with an in-process curl stub.
-          # The native read token is already unset. No fixture can issue a network request.
-          negative_case() {
-            local scenario=$1 expected=$2 out rc
-            if out=$(
-              exec 2>&1
-              read_token='synthetic-qualification-only'
-              curl() {
-                local header
-                header=$(cat)
-                [[ $header == $'Authorization: Bearer synthetic-qualification-only\nAccept: application/vnd.github+json\nX-GitHub-Api-Version: 2026-03-10' ]] || return 2
-                [[ ${!#} == "https://api.github.com/repos/$repo/branches/${ref#refs/heads/}" ]] || return 2
-                case "$scenario" in
-                  name) printf '{"name":"wrong","protected":true,"commit":{"sha":"%s"}}\n200' "$execution_pin" ;;
-                  protection) printf '{"name":"%s","protected":false,"commit":{"sha":"%s"}}\n200' "${ref#refs/heads/}" "$execution_pin" ;;
-                  wrong_type) printf '{"name":"%s","protected":"true","commit":{"sha":"%s"}}\n200' "${ref#refs/heads/}" "$execution_pin" ;;
-                  sha) printf '{"name":"%s","protected":true,"commit":{"sha":"%040d"}}\n200' "${ref#refs/heads/}" 0 ;;
-                  http) printf '{}\n403' ;;
-                  redirect) printf '{}\n302' ;;
-                  malformed) printf 'not-json\n200' ;;
-                  multiple) printf '{}\n{}\n200' ;;
-                  transport) return 28 ;;
-                  denied) return 2 ;;
-                  *) return 2 ;;
-                esac
-              }
-              # `if` suppresses errexit for command substitutions; each guard explicitly checks errors.
-              if [[ $scenario == denied ]]; then
-                metadata '/not-admitted' || stop NEGATIVE_DESTINATION
-              else
-                branch_guard "${ref#refs/heads/}" "$execution_pin" EXECUTION_REF
-              fi
-            ); then
-              stop "NEGATIVE_UNEXPECTED_PASS_$scenario"
-            else
-              rc=$?
-              [[ $rc != 0 && $out == *"STOP $expected"* ]] || stop "NEGATIVE_WRONG_FAILURE_$scenario"
-              printf 'PASS NEGATIVE %s\n' "$scenario"
-            fi
-          }
-          negative_case name EXECUTION_REF_NAME_MISMATCH
-          negative_case protection EXECUTION_REF_NOT_PROTECTED
-          negative_case wrong_type EXECUTION_REF_NOT_PROTECTED
-          negative_case sha EXECUTION_REF_SHA_MISMATCH
-          negative_case http EXECUTION_REF_HTTP_403
-          negative_case redirect EXECUTION_REF_HTTP_302
-          negative_case malformed EXECUTION_REF_INVALID_JSON
-          negative_case multiple EXECUTION_REF_INVALID_JSON
-          negative_case transport EXECUTION_REF_TRANSPORT_28
-          negative_case denied METADATA_DESTINATION_DENIED
-          printf 'QUALIFIED NATIVE_READS=7 NEGATIVE=10 RUN=%s COMMIT=%s CHALLENGE=%s\n' "$GITHUB_RUN_ID" "$REVIEW_COMMIT" "$QUAL_NONCE"
+          unset read_token
+          [[ $(api "$target_path/secrets" --jq '.total_count') == 0 ]] || stop FINAL_ENV_NOT_EMPTY
+          (( SECONDS < 60 )) || stop INSUFFICIENT_CLEANUP_TIME
+          printf '%s\n' 'ONE ENCRYPTED WRITE ATTEMPT'
+          # Retained, previously accepted generator-to-gh pipe; private key never becomes a shell variable or file.
+          if ! node --input-type=module -e "import {generateKeyPairSync} from 'node:crypto'; const {privateKey}=generateKeyPairSync('ed25519'); const b=privateKey.export({type:'pkcs8',format:'der'}); process.stdout.write(b.toString('base64')); b.fill(0);" 2>/dev/null |
+              GH_TOKEN="$pat" timeout 25s gh secret set SSM_DEV_ED25519_PKCS8_B64 --env ssm-dev-signing --repo mfackrell/socialstreammanager --app actions >/dev/null 2>&1; then
+            stop WRITE_UNCERTAIN_DO_NOT_RETRY
+          fi
+          [[ $(api "$target_path/secrets/$target_name" --jq '.name') == "$target_name" ]] || stop WRITE_METADATA_UNCERTAIN_DO_NOT_RETRY
+          printf '%s\n' 'FINAL SIGNING SECRET METADATA CONFIRMED; POSSESSION PROOF STILL REQUIRED'
